@@ -100,6 +100,11 @@ label.small{font-size:13px;opacity:.8;display:block;margin:12px 0 6px}
     <input type="color" id="fpick" value="#f4d9ff" style="width:60px;height:40px;border:0;background:none">
     <p class="muted">In automatic mode the text shifts to a new readable color every half minute and after each finished session.</p>
   </div>
+  <div class="card"><b>Alarm sound</b>
+    <p class="muted">Tap a sound to hear it and select it.</p>
+    <div class="row" id="sounds" style="justify-content:flex-start"></div>
+    <button class="b" id="testAlarm">Test alarm</button>
+  </div>
   <div class="card"><b>Data</b>
     <p class="muted">Everything is saved on this device, in this browser.</p>
     <button class="b" id="clear">Delete all sessions</button>
@@ -107,6 +112,7 @@ label.small{font-size:13px;opacity:.8;display:block;margin:12px 0 6px}
 </section>
 </div></div>
 
+<div id="alarm" style="display:none;position:fixed;inset:0;z-index:20;background:rgba(0,0,0,.85);align-items:center;justify-content:center;flex-direction:column;text-align:center;padding:20px"><div style="font-size:64px">⏰</div><h2 id="almsg" style="margin:8px 0 18px;color:#fff">Time’s up!</h2><button class="b main" id="stopAlarm">Stop alarm</button></div>
 <nav class="tabs"><button data-v="timer" class="on">⏱ Timer</button><button data-v="stats">📊 History</button><button data-v="look">🎨 Look</button></nav>
 
 <script>
@@ -170,18 +176,42 @@ function paint(){
   $("go").textContent=running?"Pause":(started?"Resume":"Start");
   $("finish").style.display=started?"inline-block":"none";
 }
-function beep(){try{var a=new (window.AudioContext||window.webkitAudioContext)();[0,.3,.6].forEach(function(t){var o=a.createOscillator(),g=a.createGain();o.frequency.value=880;g.gain.value=.15;o.connect(g);g.connect(a.destination);o.start(a.currentTime+t);o.stop(a.currentTime+t+.2)})}catch(e){}}
+var AC=null,alarmT=null,wl=null;
+function getAC(){try{if(!AC)AC=new (window.AudioContext||window.webkitAudioContext)();if(AC.state==="suspended")AC.resume()}catch(e){}return AC}
+/* each note: [start s, frequency Hz, length s, wave] */
+var SOUNDS={
+ classic:{n:"Classic beep",p:[[0,880,.18,"square"],[.25,1100,.18,"square"],[.5,880,.18,"square"],[.75,1100,.18,"square"]]},
+ chime:{n:"Chime",p:[[0,784,.9,"sine"],[.3,988,.9,"sine"],[.6,1319,1.2,"sine"]]},
+ bell:{n:"Bell",p:[[0,660,1.6,"triangle"],[.02,1320,1.2,"sine"],[.8,660,1.6,"triangle"],[.82,1320,1.2,"sine"]]},
+ digital:{n:"Digital",p:[[0,1500,.08,"square"],[.12,1500,.08,"square"],[.24,1500,.08,"square"],[.5,1500,.08,"square"],[.62,1500,.08,"square"],[.74,1500,.08,"square"]]},
+ soft:{n:"Soft pulse",p:[[0,440,.5,"sine"],[.6,523,.5,"sine"],[1.2,659,.7,"sine"]]},
+ siren:{n:"Siren",p:[[0,600,.3,"sawtooth"],[.3,900,.3,"sawtooth"],[.6,600,.3,"sawtooth"],[.9,900,.3,"sawtooth"]]}
+};
+function tone(a,t,f,d,type){var o=a.createOscillator(),g=a.createGain(),s=a.currentTime+t;o.type=type;o.frequency.value=f;g.gain.setValueAtTime(.0001,s);g.gain.exponentialRampToValueAtTime(.3,s+.02);g.gain.exponentialRampToValueAtTime(.0001,s+d);o.connect(g);g.connect(a.destination);o.start(s);o.stop(s+d+.05)}
+function play(id){var a=getAC();if(!a)return;(SOUNDS[id]||SOUNDS.classic).p.forEach(function(x){tone(a,x[0],x[1],x[2],x[3])})}
+function gapOf(id){var m=0;(SOUNDS[id]||SOUNDS.classic).p.forEach(function(x){m=Math.max(m,x[0]+x[2])});return Math.round((m+.6)*1000)}
+function ring(){play(S.sound||"classic");if(navigator.vibrate)navigator.vibrate([300,150,300])}
+function drawSounds(){var box=$("sounds");box.innerHTML="";Object.keys(SOUNDS).forEach(function(id){var b=document.createElement("button");b.className="chip"+((S.sound||"classic")===id?" on":"");b.textContent=SOUNDS[id].n;b.onclick=function(){S.sound=id;save();play(id);drawSounds()};box.appendChild(b)})}
+$("testAlarm").onclick=function(){startAlarm("Test alarm 🔔")};
+function startAlarm(msg){$("almsg").textContent=msg;$("alarm").style.display="flex";ring();clearInterval(alarmT);alarmT=setInterval(ring,gapOf(S.sound||"classic"));setTimeout(function(){if(alarmT)stopAlarm()},60000)}
+function stopAlarm(){clearInterval(alarmT);alarmT=null;$("alarm").style.display="none";if(navigator.vibrate)navigator.vibrate(0)}
+$("stopAlarm").onclick=stopAlarm;
+function lock(){try{if(navigator.wakeLock&&!wl)navigator.wakeLock.request("screen").then(function(l){wl=l;l.addEventListener("release",function(){wl=null})}).catch(function(){})}catch(e){}}
+function unlock(){try{if(wl){wl.release();wl=null}}catch(e){}}
+document.addEventListener("visibilitychange",function(){if(document.visibilityState==="visible"&&running){lock();loop()}});
+function persist(){S.run=started?{total:total,started:started,label:$("label").value,endAt:running?endAt:null,left:left}:null;save()}
 function log(secs){if(secs<10)return;S.sessions.push({id:Date.now(),t:started||Date.now(),s:Math.round(secs),l:$("label").value.trim()});save()}
-function stop(){running=false;clearInterval(tick);endAt=null}
-function done(){stop();beep();if(navigator.vibrate)navigator.vibrate([200,100,200]);log(total);started=null;left=total;if(S.fm==="auto")autoColor();paint();renderStats()}
+function stop(){running=false;clearInterval(tick);endAt=null;unlock()}
+function done(){var m=Math.round(total/60);stop();log(total);started=null;left=total;S.run=null;save();if(S.fm==="auto")autoColor();paint();renderStats();startAlarm("Time’s up! "+m+" min session saved ✅")}
 function loop(){left=(endAt-Date.now())/1000;if(left<=0){left=0;paint();done();return}paint()}
 $("go").onclick=function(){
-  if(running){left=(endAt-Date.now())/1000;stop();paint();return}
+  getAC();
+  if(running){left=(endAt-Date.now())/1000;stop();persist();paint();return}
   if(!started)started=Date.now();
-  endAt=Date.now()+left*1000;running=true;tick=setInterval(loop,250);paint();
+  endAt=Date.now()+left*1000;running=true;tick=setInterval(loop,250);lock();persist();paint();
 };
-$("finish").onclick=function(){var el=total-(running?(endAt-Date.now())/1000:left);stop();log(el);started=null;left=total;paint();renderStats()};
-$("reset").onclick=function(){stop();started=null;left=total;paint()};
+$("finish").onclick=function(){var el=total-(running?(endAt-Date.now())/1000:left);stop();log(el);started=null;left=total;S.run=null;save();paint();renderStats()};
+$("reset").onclick=function(){stop();started=null;left=total;S.run=null;save();paint()};
 function drawPresets(){var p=$("presets");p.innerHTML="";[15,25,45,60,90].forEach(function(m){var b=document.createElement("button");b.className="chip"+(S.mins===m?" on":"");b.textContent=m+" min";b.onclick=function(){setMins(m)};p.appendChild(b)})}
 function setMins(m){if(started)return;S.mins=m;total=m*60;left=total;save();paint();drawPresets()}
 $("custom").onchange=function(){var m=parseInt(this.value,10);if(m>0&&m<=600)setMins(m)};
@@ -234,7 +264,12 @@ function renderStats(){
 }
 $("clear").onclick=function(){if(confirm("Delete every saved session?")){S.sessions=[];save();renderStats()}};
 
-drawPresets();applyLook();paint();renderStats();
+if(S.run){var R0=S.run;total=R0.total;started=R0.started;$("label").value=R0.label||"";
+  if(R0.endAt&&R0.endAt<=Date.now()){var mm=Math.round(total/60);log(total);started=null;total=S.mins*60;left=total;S.run=null;save();
+    setTimeout(function(){$("almsg").textContent="Your "+mm+" min session finished while the app was closed. It was saved ✅";$("alarm").style.display="flex"},0)}
+  else if(R0.endAt){left=(R0.endAt-Date.now())/1000;endAt=R0.endAt;running=true;tick=setInterval(loop,250);lock()}
+  else left=R0.left}
+drawPresets();drawSounds();applyLook();paint();renderStats();
 })();
 </script>
 </body>
